@@ -14,3 +14,5 @@ jobs:
         with:
           node-version: 20
       - run: node scripts/check-prompts.mjs
+      - name: kit の検査のテスト
+        run: node --test kit/validate.test.mjs

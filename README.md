@@ -158,6 +158,40 @@ export default function Page() {
 
 ---
 
+## カートリッジ検査（`@appharbor/sdk/kit`）
+
+本体と Studio が共通で使う検査エンジン。`validateCartridge(dir, opts)` がエラー・警告の一覧を返す。
+
+```js
+import { validateCartridge } from '@appharbor/sdk/kit'
+const r = validateCartridge('cartridges/my-cart', {
+  forbiddenImportPrefixes: ['@/lib/auth/'],  // ホストの内部
+  allowedPackages: ['zod'],                  // ホスト固有の、import してよいパッケージ
+  trust: 'internal',                         // 省略時は 'external'（厳しい側）
+})
+```
+
+### v0.6.0 で足した検査（セキュリティ点検 S-3・S-5）
+
+- **import は一覧方式**：SDK の入口・カートリッジの中への相対 import・ホスト同梱のパッケージ
+  （`DEFAULT_ALLOWED_PACKAGES` ＋ `allowedPackages`）・安全な Node 標準（`ALLOWED_NODE_BUILTINS`）だけ。
+  動的 import / require の引数が文字列でないもの、フォルダの外への相対 import、
+  `@supabase/*` の直接 import（`import type` は可）はエラー
+- **scoped（マスターキー禁止）**：`getAdminSupabase` という名前（別名 import も）・SDK の名前空間 import・
+  `process.env`（`NODE_ENV` を除く）はエラー
+- **schema.sql は文ごと**（`classifySchemaSql`）：自分の頭（prefix）の付いたものへの
+  CREATE/ALTER/DROP・GRANT/REVOKE・INSERT 等だけ。ほかの表への変更・RLS を外す・SECURITY DEFINER・
+  頭の無い関数名・anon への GRANT・拡張・既定の権限・DO ブロック・一覧に無い文はエラー。
+  Storage の置き場づくりは `trust: 'internal'` なら警告、それ以外はエラー
+
+### 検査の限界
+
+静的な検査なので、`fetch` で外へ送る・実行時に組み立てた値で振る舞いを変える、などは見ない。
+scoped のカートリッジを本当に守るのは、マスターキーが物理的に届かない仕切り（別プロセス・別の環境変数）。
+検査はその手前の網。
+
+---
+
 ## 注意
 
 - このパッケージを直接実行しても**動きません**（スタブが throw します）。

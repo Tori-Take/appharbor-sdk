@@ -16,7 +16,12 @@
  */
 
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
-import { join, relative, extname } from 'node:path'
+import { join, relative, extname, resolve, dirname, sep } from 'node:path'
+import { stripJsComments, collectImports, checkImportSpec, findScopedViolations, makeResolver, DEFAULT_ALLOWED_PACKAGES } from './imports.mjs'
+import { classifySchemaSql } from './schema-sql.mjs'
+
+export { stripJsComments, collectImports, DEFAULT_ALLOWED_PACKAGES, ALLOWED_NODE_BUILTINS } from './imports.mjs'
+export { splitSqlStatements, classifySchemaSql } from './schema-sql.mjs'
 
 export const CARTRIDGE_SPEC_VERSION = '1'
 
@@ -50,10 +55,6 @@ const FORBIDDEN_CALLS = [
   { re: /\bnew Function\s*\(/, label: 'forbidden-call', spec: 'new Function()' },
 ]
 
-// dataAccess: 'scoped'（省略時の既定）のカートリッジでは禁止。'privileged' のみ許可。
-const ADMIN_SUPABASE_CALL = /\bgetAdminSupabase\s*\(/
-const IMPORT_SPEC_RE = /\bfrom\s+['"]([^'"]+)['"]/
-
 const CODE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
 
 /**
@@ -68,6 +69,9 @@ const CODE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
  */
 export function validateCartridge(dir, opts = {}) {
   const forbiddenImportPrefixes = opts.forbiddenImportPrefixes ?? []
+  const allowedPackages = new Set([...DEFAULT_ALLOWED_PACKAGES, ...(opts.allowedPackages ?? [])])
+  // 省略時は社外（external）扱い＝いちばん厳しい側
+  const trust = opts.trust === 'internal' ? 'internal' : 'external'
   const issues = []
   const error = (message, file, line, rule, spec) => issues.push({ severity: 'error', message, file, line, rule, spec })
   const warn  = (message, file, line, rule, spec) => issues.push({ severity: 'warning', message, file, line, rule, spec })
@@ -183,33 +187,27 @@ export function validateCartridge(dir, opts = {}) {
       const lines = code.split('\n')
       if (lines.some((l) => l.includes('BackToAppHarbor'))) usesBackButton = true
 
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i]
+      // import 先の検査（一覧方式・S-3）
+      const imports = collectImports(code)
+      const resolver = makeResolver(dir, full, { resolve, dirname, sep })
+      for (const imp of imports) {
+        const res = checkImportSpec(imp, { forbiddenImportPrefixes, allowedPackages, ...resolver })
+        if (!res.ok) error(res.message, rel, imp.line, res.rule, imp.spec ?? '(動的)')
+      }
 
-        const m = IMPORT_SPEC_RE.exec(line)
-        if (m) {
-          for (const prefix of forbiddenImportPrefixes) {
-            if (m[1].startsWith(prefix)) {
-              error(`禁止 import: ${m[1]}（本体/Studio に依存しています。@/sdk 経由に置き換えてください）`, rel, i + 1, 'forbidden-import', m[1])
-              break
-            }
-          }
-        }
-
+      const codeNoComments = stripJsComments(code)
+      const plainLines = codeNoComments.split('\n')
+      for (let i = 0; i < plainLines.length; i++) {
         for (const fc of FORBIDDEN_CALLS) {
-          if (fc.re.test(line)) {
-            error(`禁止 API: ${line.trim()}`, rel, i + 1, fc.label, fc.spec)
+          if (fc.re.test(plainLines[i])) {
+            error(`禁止 API: ${lines[i].trim()}`, rel, i + 1, fc.label, fc.spec)
           }
         }
+      }
 
-        if (!isPrivileged && ADMIN_SUPABASE_CALL.test(line)) {
-          error(
-            'getAdminSupabase は manifest.dataAccess が "privileged" のカートリッジでのみ使用できます' +
-            '（このカートリッジは未指定 = "scoped"）。組織の壁を通る createServerSupabase に置き換えるか、' +
-            '社内・信頼済み作者であれば manifest.json に "dataAccess": "privileged" を明記してください。',
-            rel, i + 1, 'data-access', 'getAdminSupabase()',
-          )
-        }
+      // マスターキー禁止（scoped）のカートリッジだけの検査
+      if (!isPrivileged) {
+        for (const v of findScopedViolations(code, imports)) error(v.message, rel, v.line, v.rule, v.spec)
       }
     }
   }
@@ -226,7 +224,7 @@ export function validateCartridge(dir, opts = {}) {
   // ─── db/schema.sql ─────────────────────────────────────────
   const schemaPath = join(dir, 'db', 'schema.sql')
   if (existsSync(schemaPath)) {
-    lintSchemaSql(schemaPath, dir, manifest, error, warn)
+    lintSchemaSql(schemaPath, dir, manifest, error, warn, trust)
   }
 
   return {
@@ -244,8 +242,9 @@ export function validateCartridge(dir, opts = {}) {
  * - organization_id 列の有無
  * - RLS 有効化・ポリシーの有無
  * - RLS ポリシーが auth.uid() / auth.jwt() を使っているか
+ * - 文ごとに、相手が自分の頭の付いたものか・使ってよい種類の文か（schema-sql.mjs）
  */
-function lintSchemaSql(schemaPath, dir, manifest, error, warn) {
+function lintSchemaSql(schemaPath, dir, manifest, error, warn, trust) {
   const rel = relative(dir, schemaPath)
   // -- コメントを取り除いてから解析する。コメント中に "create table if not exists" 等の
   // 文言が書かれている（例: 説明文中の言及）と、正規表現がそれを本物の定義と誤認識するため。
@@ -253,6 +252,14 @@ function lintSchemaSql(schemaPath, dir, manifest, error, warn) {
   const sql = readFileSync(schemaPath, 'utf-8')
     .split('\n').map((l) => l.replace(/--.*$/, '')).join('\n')
   const lines = sql.split('\n')
+
+  // 0. 文ごとの検査（S-5）。相手が自分の表か・使ってよい種類の文か
+  const prefix = (manifest.tablePrefix ?? idToTablePrefix(manifest.id ?? '')) + '_'
+  const rawSql = readFileSync(schemaPath, 'utf-8')
+  for (const r of classifySchemaSql(rawSql, { prefix, trust })) {
+    if (r.severity === 'error') error(r.message, rel, r.line, r.rule, r.kind)
+    else if (r.severity === 'warning') warn(r.message, rel, r.line, r.rule, r.kind)
+  }
 
   // 1. 非標準セッション変数
   const sessionVarRe = /current_setting\s*\(\s*['"]app\.[^'"]*['"]\s*\)/gi
