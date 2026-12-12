@@ -1,6 +1,6 @@
 {
   "name": "@appharbor/sdk",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "description": "AppHarbor カートリッジ開発用 SDK の契約 (型 + 関数シグネチャ) + カートリッジ検査エンジン (kit)",
   "type": "module",
   "main": "./src/index.ts",
@@ -24,7 +24,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "check-prompts": "node scripts/check-prompts.mjs"
+    "check-prompts": "node scripts/check-prompts.mjs",
+    "test": "node --test kit/validate.test.mjs"
   },
   "peerDependencies": {
     "@supabase/supabase-js": "^2",

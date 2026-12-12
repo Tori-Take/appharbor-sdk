@@ -44,22 +44,28 @@ const { data } = await supabase.from('my_items').select('*')
 
 ## 3. import 規約
 
-カートリッジから import できるのは以下のみです (Studio の lint が検出します):
+カートリッジから import できるのは以下のみです（`@appharbor/sdk/kit` の検査が本体・Studio の両方で検出します。一覧に無いものは **error**）:
 
 | 許可 | 例 |
 |---|---|
-| `@appharbor/sdk` / `@appharbor/sdk/client` / `@appharbor/sdk/types` | `import { requireApp } from '@appharbor/sdk'` |
+| `@/sdk` / `@/sdk/client` / `@appharbor/sdk` / `@appharbor/sdk/client` / `@appharbor/sdk/types` | `import { requireApp } from '@appharbor/sdk'` |
 | `react` / `react-dom` | `import { useState } from 'react'` |
 | `next/*` | `import Link from 'next/link'` |
-| 相対パス | `import { Foo } from './components/Foo'` |
-| ホスト同梱パッケージ | `lucide-react` / `clsx` / `tailwind-merge` / `class-variance-authority` / `xlsx` / `@base-ui/react/*` |
-| Node 標準 | `import { join } from 'path'` |
+| 相対パス（カートリッジのフォルダの中だけ） | `import { Foo } from './components/Foo'` |
+| ホスト同梱パッケージ | `lucide-react` / `clsx` / `tailwind-merge` / `class-variance-authority` / `xlsx` / `recharts` / `@base-ui/react/*` |
+| Node 標準（安全なもの） | `crypto` / `path` / `url` / `util` / `buffer` / `events` / `querystring` / `zlib` / `stream`（`node:` 付きも可） |
+| 型だけ | `import type { SupabaseClient } from '@supabase/supabase-js'` |
 
-**禁止**:
-- `@/lib/*` / `@/components/*` / `@/app/*` — Studio 内部モジュール (本番では存在しない) → lint **error**
-- 上記以外の npm パッケージ — ホスト環境 (Studio / AppHarbor 本番) に同梱されておらず
-  本番ビルドで落ちる可能性 → lint **warn**。必要な場合はホスト側への追加を先に相談する
+**禁止**（error）:
+- `@/lib/*` / `@/components/*` / `@/app/*` など、ホスト（本体・Studio）の内部
+- 上記以外の npm パッケージ・`fs` / `child_process` / `http` などの Node 標準。必要ならホスト側への追加を先に相談する
+- `@supabase/supabase-js` を値として import する（DB は SDK の `createServerSupabase` / `createBrowserSupabase`）
+- `import(変数)` / `require(変数)` のように読み込み先が文字列でないもの
+- カートリッジのフォルダの外を指す相対 import
 - ホスト環境固有の API (Studio の `/api/pg-query` 等を直接叩く等)
+
+`dataAccess: "scoped"`（既定）のカートリッジでは、さらに `getAdminSupabase`（別名 import も）・
+`import * as sdk from '@appharbor/sdk'` のような名前空間 import・`process.env`（`NODE_ENV` を除く）が error。
 
 ---
 
@@ -158,5 +164,7 @@ await notify({
 - ❌ クエリで `organization_id` フィルタを忘れる
 - ❌ Studio 内部 (`@/lib/*` 等) を import する
 - ❌ `db/schema.sql` を経由せず本番 Supabase に直接 SQL を流す
+- ❌ `db/schema.sql` で自分の頭（tablePrefix）の付いていない表・関数を作る／変える（`profiles` `apps` `storage.*` など。検査で error）
+- ❌ `db/schema.sql` で `security definer` の関数・`create extension`・`do $$ … $$` ブロック・anon への `grant` を書く（検査で error）
 - ❌ `requireApp` / `requireActor` を通さず Supabase を直接叩く (RLS が効かないことがある)
 - ❌ ホスト環境を判別する分岐 (`if (process.env.STUDIO)` 等) — SDK の抽象化を信じる
