@@ -136,3 +136,50 @@ test('S-5: Storage の置き場づくりは社内なら警告、社外ならエ�
   assert.deepEqual(external.map((r) => r.severity), ['error', 'error'])
   assert.ok(internal.every((r) => r.outside))
 })
+
+function warnRules(dir, opts) {
+  try {
+    return validateCartridge(dir, opts).issues.filter((i) => i.severity === 'warning').map((i) => i.rule)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('C 高9: @appharbor/sdk から関数を読むと error（型だけ・@/sdk は通る）', () => {
+  assert.deepEqual(rules(makeCart({ code: `import { requireApp } from '@appharbor/sdk'` })), ['import:sdk-package'])
+  assert.deepEqual(rules(makeCart({ code: `import { createBrowserSupabase } from '@appharbor/sdk/client'` })), ['import:sdk-package'])
+  assert.deepEqual(rules(makeCart({ code: `import type { Actor } from '@appharbor/sdk'\nimport type { AppContext } from '@appharbor/sdk/types'\nimport { requireApp } from '@/sdk'` })), [])
+})
+
+test('C ⑧: manifest.appharbor が無くても通る', () => {
+  assert.deepEqual(rules(makeCart({ manifest: { appharbor: undefined } })), [])
+})
+
+test('C 中9・⑨: GRANT が無い／auth.jwt() の決まりは警告、標準形は警告なし', () => {
+  const w = warnRules(makeCart({}))
+  assert.ok(w.includes('schema:grant'), w.join(','))
+  assert.ok(w.includes('schema:policy-jwt'), w.join(','))
+  const ok = warnRules(makeCart({ sql: `
+    create table if not exists test_cart_items (id uuid primary key, organization_id uuid not null);
+    alter table test_cart_items enable row level security;
+    revoke all on test_cart_items from anon, authenticated;
+    grant select, insert, update, delete on test_cart_items to authenticated;
+    create policy test_cart_items_select on test_cart_items for select to authenticated
+      using (organization_id in (select organization_id from profiles where id = auth.uid()));
+  ` }))
+  assert.ok(!ok.includes('schema:grant') && !ok.includes('schema:policy-jwt'), ok.join(','))
+})
+
+test('C 中6: navigation の minRole は警告', () => {
+  const w = warnRules(makeCart({ manifest: { navigation: [{ label: '管理', path: 'admin', minRole: 'admin' }] } }))
+  assert.ok(w.includes('manifest:min-role'), w.join(','))
+})
+
+test('C 中8: 約束ごとの写しを4つ作る', async () => {
+  const { buildContractFiles } = await import('./contract.mjs')
+  const { version, files } = buildContractFiles()
+  assert.match(version, /^\d+\.\d+\.\d+$/)
+  assert.deepEqual(Object.keys(files).sort(), ['PLATFORM.md', 'RULES.md', 'SDK-API.ts', 'SDK-TYPES.ts'])
+  assert.ok(files['RULES.md'].includes("from '@/sdk'"))
+  assert.ok(!files['RULES.md'].includes('auth.jwt()'))
+})

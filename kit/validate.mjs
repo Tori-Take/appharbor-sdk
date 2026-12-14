@@ -106,7 +106,8 @@ export function validateCartridge(dir, opts = {}) {
   }
   if (!manifest.version) error('manifest.version 未指定', 'manifest.json')
   if (!manifest.name) error('manifest.name 未指定', 'manifest.json')
-  if (!manifest.appharbor) error('manifest.appharbor 未指定', 'manifest.json')
+  // manifest.appharbor（sdkVersion / minPlatformVersion）は v0.7.0 で廃止。
+  // どこからも読まれておらず実物と合っていなかったため、書いてあっても無視する（エラーにも警告にもしない）。
   if (!manifest.permissions || manifest.permissions.length === 0) {
     error('manifest.permissions が空', 'manifest.json')
   }
@@ -125,6 +126,17 @@ export function validateCartridge(dir, opts = {}) {
   if (manifest.permissions) {
     const hasDefault = manifest.permissions.some((p) => p.default)
     if (!hasDefault) warn('デフォルト権限 (default: true) が未指定。組織管理画面で都度選択になる', 'manifest.json')
+  }
+  if (Array.isArray(manifest.navigation)) {
+    for (const n of manifest.navigation) {
+      if (n && n.minRole !== undefined) {
+        warn(
+          `navigation の「${n.label ?? n.path}」に minRole があります。今の AppHarbor はメニューを権限で隠しません` +
+          '（書いても全員に見えます）。隠したい画面は requireApp の第3引数でロールを確かめてください。',
+          'manifest.json', undefined, 'manifest:min-role', String(n.path ?? ''),
+        )
+      }
+    }
   }
   if (manifest.dataAccess !== undefined && manifest.dataAccess !== 'scoped' && manifest.dataAccess !== 'privileged') {
     error(`manifest.dataAccess は "scoped" か "privileged" のいずれか: ${manifest.dataAccess}`, 'manifest.json')
@@ -337,6 +349,22 @@ function lintSchemaSql(schemaPath, dir, manifest, error, warn, trust) {
       continue
     }
 
+    // 表の権限（GRANT）。Supabase は新しく作る DB では表に自動で権限を付けないことがあり、
+    // 書き忘れると本番・検査用の DB で「permission denied」になる。逆に自動で付いた anon の権限は外す。
+    const esc = t.name.replace(/[$]/g, '\\$')
+    const grantRe = new RegExp(`\\bgrant\\s[^;]*?\\son\\s[^;]*?\\b${esc}\\b[^;]*?\\sto\\s[^;]*\\b(authenticated|service_role)\\b`, 'i')
+    const revokeRe = new RegExp(`\\brevoke\\s[^;]*?\\son\\s[^;]*?\\b${esc}\\b[^;]*?\\sfrom\\s[^;]*\\banon\\b`, 'i')
+    const missing = []
+    if (!revokeRe.test(sql)) missing.push(`REVOKE ALL ON ${t.name} FROM anon, authenticated;`)
+    if (!grantRe.test(sql)) missing.push(`GRANT SELECT, INSERT, UPDATE, DELETE ON ${t.name} TO authenticated;（サーバーだけで読み書きするなら TO service_role）`)
+    if (missing.length > 0) {
+      warn(
+        `テーブル "${t.name}" の表の権限が書かれていません。「まず全部閉じて、要るものだけ開ける」の形で次を足してください: ` +
+        missing.join(' '),
+        rel, t.lineNum, 'schema:grant', `table ${t.name}`,
+      )
+    }
+
     if (!rlsEnabled) {
       error(
         `テーブル "${t.name}" で RLS が有効化されていません。` +
@@ -355,6 +383,18 @@ function lintSchemaSql(schemaPath, dir, manifest, error, warn, trust) {
       for (const policy of policies) {
         const usesAuthUid = /auth\.uid\s*\(\s*\)/.test(policy)
         const usesAuthJwt = /auth\.jwt\s*\(\s*\)/.test(policy)
+        if (usesAuthJwt && !usesAuthUid) {
+          const nameMatch = policy.match(/create\s+policy\s+([^\s]+)/i)
+          const policyName = nameMatch?.[1] ?? '(unknown)'
+          const idx = sql.indexOf(policy)
+          const lineNum = sql.slice(0, idx).split('\n').length
+          warn(
+            `RLS ポリシー "${policyName}" がログイン証（auth.jwt()）の会社を見ています。` +
+            `会社を移った直後はログインし直すまで古い会社のままになるため、AppHarbor の標準は` +
+            `「organization_id IN (SELECT organization_id FROM profiles WHERE id = auth.uid())」です（v0.7.0〜）。`,
+            rel, lineNum, 'schema:policy-jwt', policyName,
+          )
+        }
         if (!usesAuthUid && !usesAuthJwt) {
           const nameMatch = policy.match(/create\s+policy\s+([^\s]+)/i)
           const policyName = nameMatch?.[1] ?? '(unknown)'
@@ -363,9 +403,7 @@ function lintSchemaSql(schemaPath, dir, manifest, error, warn, trust) {
           warn(
             `RLS ポリシー "${policyName}" が auth.uid() / auth.jwt() のいずれも使っていません。` +
             `AppHarbor 標準パターン:` +
-            `(a)「organization_id IN (SELECT organization_id FROM profiles WHERE id = auth.uid())」` +
-            ` または ` +
-            `(b)「organization_id = (auth.jwt() ->> 'organization_id')::uuid」`,
+            `「organization_id IN (SELECT organization_id FROM profiles WHERE id = auth.uid())」`,
             rel, lineNum, 'schema:policy-pattern', policyName,
           )
         }

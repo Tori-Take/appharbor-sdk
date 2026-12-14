@@ -1,6 +1,6 @@
 {
   "name": "@appharbor/sdk",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "AppHarbor カートリッジ開発用 SDK の契約 (型 + 関数シグネチャ) + カートリッジ検査エンジン (kit)",
   "type": "module",
   "main": "./src/index.ts",
@@ -13,11 +13,17 @@
     "./kit": {
       "types": "./kit/validate.d.ts",
       "default": "./kit/validate.mjs"
+    },
+    "./contract": {
+      "types": "./kit/contract.d.ts",
+      "default": "./kit/contract.mjs"
     }
   },
   "files": [
     "src",
     "kit",
+    "scripts",
+    "contract",
     "prompts",
     "README.md",
     "CLAUDE.md",

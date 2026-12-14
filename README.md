@@ -2,10 +2,16 @@
 
 AppHarbor カートリッジ開発用 SDK の **契約（インターフェース・型定義）** パッケージ。
 
+カートリッジのコードは **`@/sdk` / `@/sdk/client` から** import する（本体・Studio の両方がここをつないでいる）。
+
 ```ts
-import { requireApp, getAdminSupabase, type Actor } from '@appharbor/sdk'
-import { createBrowserSupabase } from '@appharbor/sdk/client'
+import { requireApp, createServerSupabase, type Actor } from '@/sdk'
+import { createBrowserSupabase } from '@/sdk/client'
 ```
+
+> ⚠ `@appharbor/sdk` から関数を import しない。Studio では動くが、本番（AppHarbor 本体）では
+> このパッケージの見本（呼ぶと throw する）につながり、**ビルドは通るのに動かすと落ちる**（検査で error）。
+> このパッケージを依存に入れるのは、型の補完・検査（`/kit`）・約束ごとの写し（`/contract`）のため。
 
 ---
 
@@ -20,7 +26,7 @@ import { createBrowserSupabase } from '@appharbor/sdk/client'
 | **AppHarbor Studio (Vercel デプロイ版)** | 本番 Supabase の `studio` スキーマ実装 |
 | **AppHarbor 本番** | 本番 Supabase の `public` スキーマ実装 |
 
-カートリッジは `@appharbor/sdk` だけを意識すれば、3 環境すべてで同じコードが動きます。
+カートリッジは `@/sdk` だけを意識すれば、3 環境すべてで同じコードが動きます。
 
 ---
 
@@ -29,38 +35,37 @@ import { createBrowserSupabase } from '@appharbor/sdk/client'
 ```json
 {
   "dependencies": {
-    "@appharbor/sdk": "github:Tori-Take/appharbor-sdk#main"
+    "@appharbor/sdk": "github:Tori-Take/appharbor-sdk#v0.7.0"
   }
 }
 ```
 
-特定タグを指定する場合:
-
-```json
-"@appharbor/sdk": "github:Tori-Take/appharbor-sdk#v0.1.0"
-```
+必ずタグで固定する（`#main` にしない）。単独で型の検査をするときは `tsconfig.json` で
+`"@/sdk": ["./node_modules/@appharbor/sdk/src/index.ts"]`・`"@/sdk/client": ["./node_modules/@appharbor/sdk/src/client.ts"]` をつなぐ。
 
 ---
 
 ## 公開 API
 
-### サーバーサイド (`@appharbor/sdk`)
+### サーバーサイド (`@/sdk`)
 
 | 関数 | 用途 |
 |---|---|
-| `requireApp(slug, appId, gate?)` | カートリッジページの認証 + ロールチェック |
+| `requireApp(slug, appId, gate?)` | カートリッジページの認証 + ロールチェック（弾くときは本体では 404） |
 | `requireActor(slug, minRole?)` | 組織メンバー認証（API ルート向け） |
 | `getAppRole(args)` | 特定ユーザーのアプリ内ロール取得 |
-| `getAdminSupabase()` | サーバーサイド Supabase クライアント (service_role) |
+| `createServerSupabase()` | **ふつうはこれ**。ログイン中の人の権限で動く（RLS が効く）。**`await` 必須**（忘れると本番だけで落ちる） |
+| `notify(input)` | 組織・部署・個人へのお知らせ |
+| `getAdminSupabase()` | マスターキー（RLS を素通り）。`manifest.json` に `"dataAccess": "privileged"` を書いたカートだけ（社内・信頼済み作者向けの例外） |
 
-### ブラウザサイド (`@appharbor/sdk/client`)
+### ブラウザサイド (`@/sdk/client`)
 
 | 関数 | 用途 |
 |---|---|
 | `createBrowserSupabase()` | クライアントコンポーネント用 Supabase クライアント |
 | `<BackToAppHarbor />` | 全画面アプリで「本体に戻る」導線（manifest `fullscreen: true` 時は必須） |
 
-### 型 (`@appharbor/sdk/types` または `@appharbor/sdk`)
+### 型 (`@/sdk`、または `import type` で `@appharbor/sdk/types`)
 
 ```ts
 import type {
@@ -80,7 +85,7 @@ import type {
   CartridgeManifest,
   CartridgePermission,
   CartridgeNavItem,
-} from '@appharbor/sdk'
+} from '@/sdk'
 ```
 
 ---
@@ -91,11 +96,11 @@ import type {
 
 ```ts
 'use server'
-import { requireApp, getAdminSupabase } from '@appharbor/sdk'
+import { requireApp, createServerSupabase } from '@/sdk'
 
 export async function createItemAction(slug: string, formData: FormData) {
   const ctx = await requireApp(slug, 'my-cartridge')
-  const supabase = getAdminSupabase()
+  const supabase = await createServerSupabase()
 
   await supabase.from('my_items').insert({
     organization_id: ctx.actor.organizationId,
@@ -107,14 +112,14 @@ export async function createItemAction(slug: string, formData: FormData) {
 ### サーバーコンポーネント
 
 ```tsx
-import { requireApp, getAdminSupabase } from '@appharbor/sdk'
+import { requireApp, createServerSupabase } from '@/sdk'
 
 export default async function Page({ params }: {
   params: Promise<{ slug: string }>
 }) {
   const { slug } = await params
   const ctx = await requireApp(slug, 'my-cartridge')
-  const supabase = getAdminSupabase()
+  const supabase = await createServerSupabase()
 
   const { data } = await supabase
     .from('my_items')
@@ -130,7 +135,7 @@ export default async function Page({ params }: {
 ```tsx
 'use client'
 import { useState } from 'react'
-import { createBrowserSupabase } from '@appharbor/sdk/client'
+import { createBrowserSupabase } from '@/sdk/client'
 
 export function UploadButton() {
   const supabase = createBrowserSupabase()
@@ -140,11 +145,11 @@ export function UploadButton() {
 
 ### 全画面表示（任意）
 
-`manifest.json` に `fullscreen: true` を指定すると、本体の chrome（ヘッダー / サイドバー / ボトムナビ）を隠して全画面表示します。全画面では本体メニューが出ないため、`@appharbor/sdk/client` の `<BackToAppHarbor />` を最低 1 箇所必ず置いてください（Studio の規約チェックで必須）。
+`manifest.json` に `fullscreen: true` を指定すると、本体の chrome（ヘッダー / サイドバー / ボトムナビ）を隠して全画面表示します。全画面では本体メニューが出ないため、`@/sdk/client` の `<BackToAppHarbor />` を最低 1 箇所必ず置いてください（Studio の規約チェックで必須）。
 
 ```tsx
 'use client'
-import { BackToAppHarbor } from '@appharbor/sdk/client'
+import { BackToAppHarbor } from '@/sdk/client'
 
 export default function Page() {
   return (
@@ -155,6 +160,19 @@ export default function Page() {
   )
 }
 ```
+
+---
+
+## 約束ごとの写し（`.appharbor/`）
+
+カートリッジに置く参照用の4ファイル（`PLATFORM.md`・`RULES.md`・`SDK-API.ts`・`SDK-TYPES.ts`）は、この SDK から作る。
+正本は `contract/RULES.md` と `src/`。手で直さない。
+
+```bash
+node node_modules/@appharbor/sdk/scripts/write-contract.mjs <カートのフォルダ>
+```
+
+プログラムからは `import { writeContract } from '@appharbor/sdk/contract'`（Studio の新規作成が使う）。
 
 ---
 
@@ -183,6 +201,15 @@ const r = validateCartridge('cartridges/my-cart', {
   CREATE/ALTER/DROP・GRANT/REVOKE・INSERT 等だけ。ほかの表への変更・RLS を外す・SECURITY DEFINER・
   頭の無い関数名・anon への GRANT・拡張・既定の権限・DO ブロック・一覧に無い文はエラー。
   Storage の置き場づくりは `trust: 'internal'` なら警告、それ以外はエラー
+
+### v0.7.0 で足した検査（作る仕組みをそろえる C）
+
+- `@appharbor/sdk` / `@appharbor/sdk/client` から関数を import すると **error**（`import:sdk-package`）。`@/sdk` を使う
+- `schema.sql` の表に `REVOKE … FROM anon` と `GRANT … TO authenticated`（または service_role）が無ければ警告（`schema:grant`）
+- RLS がログイン証（`auth.jwt()`）の会社を見ていたら警告（`schema:policy-jwt`）。標準は
+  `organization_id in (select organization_id from profiles where id = auth.uid())`
+- `navigation[].minRole` は効かないので警告（`manifest:min-role`）
+- manifest の `appharbor`（`sdkVersion` / `minPlatformVersion`）は廃止。無くてもエラーにしない
 
 ### 検査の限界
 
