@@ -114,11 +114,18 @@ export interface CartridgePermission {
   id:      string
   label:   string
   default?: boolean
+  description?: string
 }
 
 export interface CartridgeNavItem {
   label: string
   path:  string
+  icon?: string
+  /**
+   * @deprecated 今の AppHarbor はメニューを権限で隠さない（書いても全員に見える。検査で警告）。
+   * 隠したい画面は requireApp の第3引数でロールを確かめる。
+   */
+  minRole?: string
 }
 
 /**
@@ -131,9 +138,16 @@ export interface CartridgeRepository {
   commit?: string   // 任意: 取り込み時の commit SHA（スナップショット記録）
 }
 
+/**
+ * manifest.json の形。検査（`@appharbor/sdk/kit` の validateCartridge）の実際の判定に合わせてある。
+ *   error になるもの: spec_version が "1" でない／id・version・name が無い／permissions が空／
+ *                     tables の名前が頭（tablePrefix）に従っていない／dataAccess が不正
+ *   警告になるもの: tables 未指定（DB を使わないなら [] を明記）／default: true の権限が無い／minRole
+ */
 export interface CartridgeManifest {
   $schema?:        string
-  spec_version?:   string
+  /** 必須。今は "1" だけ（検査で error） */
+  spec_version:    string
   id:              string
   version:         string
   name:            string
@@ -165,6 +179,13 @@ export interface CartridgeManifest {
    */
   tables?:         string[]
   studioCompatible?: boolean
+  /**
+   * @deprecated v0.7.0 で廃止。どこからも読まれていない（書いてあっても検査は無視する）。新しく書かない。
+   */
+  appharbor?: {
+    sdkVersion?:         string
+    minPlatformVersion?: string
+  }
   /**
    * true のとき本体 chrome（ヘッダー / サイドバー / ボトムナビ）を隠して全画面表示する（既定 false）。
    * 全画面アプリは本体メニューが出ないため、`@appharbor/sdk/client` の `<BackToAppHarbor />` を

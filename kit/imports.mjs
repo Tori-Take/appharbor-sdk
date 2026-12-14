@@ -26,6 +26,13 @@ export const SDK_SPECIFIERS = new Set([
 ])
 
 /**
+ * 型だけなら読み込んでよい SDK の入口（v0.7.0〜）。
+ * 本体は `@/sdk` しかつないでいないため、ここから関数を読むと本番では
+ * SDK の見本（呼ぶと throw する）につながる。`/types` は型しか無いので対象外。
+ */
+export const SDK_PACKAGE_SPECIFIERS = new Set(['@appharbor/sdk', '@appharbor/sdk/client'])
+
+/**
  * ホスト（本体・Studio）の両方が同梱している npm パッケージ。
  * ホスト固有の追加は validateCartridge の opts.allowedPackages で渡す。
  */
@@ -171,6 +178,14 @@ export function checkImportSpec(imp, ctx) {
       return { ok: false, rule: 'import:outside', message: `相対 import がカートリッジのフォルダの外を指しています: ${spec}` }
     }
     return { ok: true }
+  }
+  if (SDK_PACKAGE_SPECIFIERS.has(spec) && !imp.typeOnly) {
+    return {
+      ok: false, rule: 'import:sdk-package',
+      message: `${spec} から関数を読み込んでいます。本番（AppHarbor 本体）ではここが中身の無い見本につながり、` +
+        `ビルドは通るのに動かすと必ず落ちます。${spec.endsWith('/client') ? '@/sdk/client' : '@/sdk'} から読み込んでください` +
+        '（型だけなら `import type` で書けば通ります）。',
+    }
   }
   if (SDK_SPECIFIERS.has(spec)) return { ok: true }
   if (spec.startsWith('@/')) {

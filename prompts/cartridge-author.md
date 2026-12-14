@@ -30,7 +30,7 @@
 ```ts
 // ✅ 正しい
 const ctx = await requireApp(slug, 'my-cartridge')
-const supabase = getAdminSupabase()
+const supabase = await createServerSupabase()   // await 必須
 const { data } = await supabase
   .from('my_items')
   .select('*')
@@ -48,7 +48,8 @@ const { data } = await supabase.from('my_items').select('*')
 
 | 許可 | 例 |
 |---|---|
-| `@/sdk` / `@/sdk/client` / `@appharbor/sdk` / `@appharbor/sdk/client` / `@appharbor/sdk/types` | `import { requireApp } from '@appharbor/sdk'` |
+| `@/sdk` / `@/sdk/client` | `import { requireApp } from '@/sdk'` |
+| 型だけ：`@appharbor/sdk/types`（`import type`） | `import type { Actor } from '@appharbor/sdk/types'` |
 | `react` / `react-dom` | `import { useState } from 'react'` |
 | `next/*` | `import Link from 'next/link'` |
 | 相対パス（カートリッジのフォルダの中だけ） | `import { Foo } from './components/Foo'` |
@@ -57,6 +58,7 @@ const { data } = await supabase.from('my_items').select('*')
 | 型だけ | `import type { SupabaseClient } from '@supabase/supabase-js'` |
 
 **禁止**（error）:
+- `@appharbor/sdk` / `@appharbor/sdk/client` から関数を import する（本番ではここが中身の無い見本につながり、ビルドは通るのに動かすと落ちる。`@/sdk` を使う）
 - `@/lib/*` / `@/components/*` / `@/app/*` など、ホスト（本体・Studio）の内部
 - 上記以外の npm パッケージ・`fs` / `child_process` / `http` などの Node 標準。必要ならホスト側への追加を先に相談する
 - `@supabase/supabase-js` を値として import する（DB は SDK の `createServerSupabase` / `createBrowserSupabase`）
@@ -65,7 +67,7 @@ const { data } = await supabase.from('my_items').select('*')
 - ホスト環境固有の API (Studio の `/api/pg-query` 等を直接叩く等)
 
 `dataAccess: "scoped"`（既定）のカートリッジでは、さらに `getAdminSupabase`（別名 import も）・
-`import * as sdk from '@appharbor/sdk'` のような名前空間 import・`process.env`（`NODE_ENV` を除く）が error。
+`import * as sdk from '@/sdk'` のような名前空間 import・`process.env`（`NODE_ENV` を除く）が error。
 
 ---
 
@@ -74,7 +76,7 @@ const { data } = await supabase.from('my_items').select('*')
 ### サーバーコンポーネント / Server Action / API ルート
 
 ```ts
-import { requireApp, getAdminSupabase } from '@appharbor/sdk'
+import { requireApp, requireActor, createServerSupabase } from '@/sdk'
 
 // ページレベル (slug は params から取る)
 const ctx = await requireApp(slug, 'my-cartridge')
@@ -85,13 +87,19 @@ const ctx = await requireApp(slug, 'my-cartridge', (role) => role === 'admin')
 // API ルートの場合は requireActor
 const guard = await requireActor(slug, 'member')
 if (!guard.ok) return NextResponse.json({ error: guard.error }, { status: 403 })
+
+// DB は利用者の権限で（RLS が効く）
+const supabase = await createServerSupabase()
 ```
+
+マスターキー `getAdminSupabase()`（RLS を素通り）は、`manifest.json` に `"dataAccess": "privileged"` を
+明記したカートだけが使える（社内・信頼済み作者向けの例外。既定の `scoped` では検査で error）。
 
 ### ブラウザ (クライアントコンポーネント)
 
 ```tsx
 'use client'
-import { createBrowserSupabase } from '@appharbor/sdk/client'
+import { createBrowserSupabase } from '@/sdk/client'
 
 const supabase = createBrowserSupabase()
 // supabase.from(...).select(...) で読み書き可能
@@ -99,11 +107,11 @@ const supabase = createBrowserSupabase()
 
 ### 全画面表示（任意）
 
-ゲームや没入系アプリは `manifest.json` に `fullscreen: true` を指定すると、本体の chrome（ヘッダー / サイドバー / ボトムナビ）を隠して全画面表示できます。その場合、本体の戻る導線が消えるため `@appharbor/sdk/client` の `<BackToAppHarbor />` を**最低 1 箇所必ず配置**してください（置かないと Studio の規約チェックが error になります）。
+ゲームや没入系アプリは `manifest.json` に `fullscreen: true` を指定すると、本体の chrome（ヘッダー / サイドバー / ボトムナビ）を隠して全画面表示できます。その場合、本体の戻る導線が消えるため `@/sdk/client` の `<BackToAppHarbor />` を**最低 1 箇所必ず配置**してください（置かないと Studio の規約チェックが error になります）。
 
 ```tsx
 'use client'
-import { BackToAppHarbor } from '@appharbor/sdk/client'
+import { BackToAppHarbor } from '@/sdk/client'
 
 export default function Page() {
   return <main><BackToAppHarbor />{/* ゲーム本体 */}</main>
@@ -129,8 +137,17 @@ create table if not exists my_items (
 
 alter table my_items enable row level security;
 
-create policy "select_same_org" on my_items
-  for select using (organization_id = (auth.jwt() ->> 'organization_id')::uuid);
+-- 表の権限: まず全部閉じて、要るものだけ開ける
+revoke all on my_items from anon, authenticated;
+grant select, insert, update, delete on my_items to authenticated;
+grant select, insert, update, delete on my_items to service_role;
+
+-- 読む: 同じ会社の行だけ（会社は利用者の表で引く。ログイン証の会社は使わない）
+create policy my_items_select on my_items
+  for select to authenticated using (
+    organization_id in (select organization_id from profiles where id = auth.uid())
+  );
+-- 足す・直す・消す: 自分の行だけ（... and created_by = auth.uid()）。for all は使わない
 ```
 
 ---
@@ -142,7 +159,7 @@ create policy "select_same_org" on my_items
 `title` / `body` / `scope` / `target` だけ渡します。
 
 ```ts
-import { notify } from '@appharbor/sdk'
+import { notify } from '@/sdk'
 
 // 組織全員へ
 await notify({ title: '月次レポートが公開されました' })
