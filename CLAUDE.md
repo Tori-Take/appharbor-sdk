@@ -21,7 +21,12 @@
 このリポを更新したら:
 1. version bump (`package.json` の version + git tag)
 2. ホスト側（Studio / AppHarbor）の依存を更新
-3. ホスト側の実装（`lib/sdk-mock/` / `lib/sdk-base/`）が新シグネチャに準拠しているか確認
+3. ホスト側の実装（Studio の `lib/sdk-mock/`・本体の `lib/sdk/`）が新シグネチャに準拠しているか確認
+4. 約束ごと（`contract/RULES.md`・`src/`）を変えたら、ひな形・スキルの `.appharbor/` を
+   `node scripts/write-contract.mjs <カートのフォルダ>` で作り直す（手で写さない）
+
+カートリッジのコードは **`@/sdk` から import する**（本体がつないでいるのは `@/sdk` だけ）。
+説明書・例で `@appharbor/sdk` から関数を import させない（検査で error）。
 
 ## このリポでやらないこと
 
