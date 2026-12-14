@@ -114,6 +114,7 @@ export interface CartridgePermission {
   id:      string
   label:   string
   default?: boolean
+  description?: string
 }
 
 export interface CartridgeNavItem {
